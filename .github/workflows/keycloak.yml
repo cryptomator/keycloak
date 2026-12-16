@@ -1,0 +1,107 @@
+name: Build Keycloak Image
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+*' # release: the git tag becomes the image tag, e.g. 26.8.2.3
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Image Tag'
+        required: true
+
+env:
+  NODE_VERSION: 26
+  THEME_RESOURCES: themes/cryptomator/common/resources
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-image:
+    name: Build Custom Keycloak Image
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      digest: ${{ steps.push.outputs.digest }}
+    permissions:
+      contents: read # Required for checkout
+      id-token: write # Required for the attestations step
+      attestations: write # Required for the attestations step
+      artifact-metadata: write # Required for the attestations step
+      packages: write # Required for pushing the image to GHCR
+    steps:
+      - name: Determine image tag
+        id: tag
+        run: |
+          # Tag names can contain shell metacharacters and this value flows into later steps, so allow only valid OCI tags and fail fast otherwise.
+          if [[ ! "$TAG" =~ ^[0-9A-Za-z_][0-9A-Za-z._-]{0,127}$ ]]; then
+            echo "::error::Refusing invalid image tag '${TAG}' (allowed: [0-9A-Za-z._-])" >&2
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+        env:
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: ${{ env.THEME_RESOURCES }}/package.json
+      - name: Check lockfile integrity
+        working-directory: ${{ env.THEME_RESOURCES }}
+        run: bash scripts/check-lockfile.sh
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+          cache-dependency-path: ${{ env.THEME_RESOURCES }}/pnpm-lock.yaml
+      - name: Install Dependencies
+        working-directory: ${{ env.THEME_RESOURCES }}
+        run: pnpm install --frozen-lockfile
+      - name: Build Theme
+        working-directory: ${{ env.THEME_RESOURCES }}
+        run: pnpm run build
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and Push Container Image
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/cryptomator/keycloak:${{ steps.tag.outputs.tag }}
+      - name: Generate artifact attestation
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/cryptomator/keycloak
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  draft-release:
+    name: Draft GitHub Release
+    needs: build-image
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # Required for creating the release
+    steps:
+      - name: Create draft release
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "$TAG" --generate-notes \
+            --notes "Image: \`ghcr.io/cryptomator/keycloak:${TAG}@${DIGEST}\`"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build-image.outputs.tag }}
+          DIGEST: ${{ needs.build-image.outputs.digest }}
