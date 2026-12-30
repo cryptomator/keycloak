@@ -11,10 +11,13 @@ RUN mkdir -p /mnt/rootfs
 RUN dnf install --installroot /mnt/rootfs curl --releasever 9 --setopt install_weak_deps=false --nodocs -y; dnf --installroot /mnt/rootfs clean all
 
 FROM quay.io/keycloak/keycloak:26.8.4@sha256:787cf57bff6f1b363a17e15bb87e08b9807159c67c22dc643cf794b740157504
-LABEL maintainer="info@skymatic.de"
 COPY --from=builder /opt/keycloak/ /opt/keycloak/
 COPY --from=ubi-micro-build /mnt/rootfs /
 COPY /themes/cryptomator /opt/keycloak/themes/cryptomator
+LABEL org.opencontainers.image.title="Keycloak" \
+	org.opencontainers.image.description="Keycloak with Cryptomator Hub Login Theme" \
+	org.opencontainers.image.vendor="Skymatic GmbH" \
+	org.opencontainers.image.source="https://github.com/cryptomator/keycloak"
 
 # distrust the CA root affected by the eMudhra key compromise (2026-10-17), the distro bundle may not have dropped it yet.
 # The JVM's cacerts is a symlink to /etc/pki/ca-trust/extracted/java/cacerts, so update-ca-trust covers Keycloak's trust store, too.
